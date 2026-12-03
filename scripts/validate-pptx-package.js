@@ -78,20 +78,41 @@ async function main() {
   const zipSandbox = loadBrowserBundle(path.join(root, 'vendor', 'jszip.min.js'));
   const pptx = new sandbox.PptxGenJS();
   pptx.layout = 'LAYOUT_WIDE';
+  pptx.defineSlideMaster({ title: 'NUMBERED', slideNumber: { x: 12, y: 7 } });
   const sampleRows = [
     ['Direktorat', 'Pagu', 'SP2D', 'Sisa'],
     ['Mineral dan Batubara', 'Rp629.710.000', 'Rp416.490.000', 'Rp213.220.000'],
     ['Perikanan dan Kelautan', 'Rp379.440.000', 'Rp127.130.000', 'Rp252.310.000']
   ];
   for (let index = 0; index < 4; index += 1) {
-    const slide = pptx.addSlide();
+    const slide = pptx.addSlide(index ? { masterName: 'NUMBERED' } : {});
     slide.background = { color: index === 0 ? '0B3654' : 'F7FAFB' };
     if (index === 0) slide.addText('Laporan Keuangan Deputi HIS', { x: .5, y: .5, w: 8, h: .35, fontSize: 20, bold: true, color: 'FFFFFF' });
-    else slide.addTable(sampleRows.map(row => row.map(text => ({ text, options: { valign: 'ctr' } }))), { x: .5, y: 1.2, w: 8.7, border: { type: 'solid', color: 'B9C8D0', pt: .45 }, fontSize: 9, margin: .05, valign: 'ctr' });
+    else {
+      slide.addText('Title', { x: .5, y: .3, w: 5, h: .3 });
+      slide.addText('Subtitle', { x: .5, y: .7, w: 5, h: .3 });
+      slide.addTable(sampleRows.map(row => row.map(text => ({ text, options: { valign: 'ctr' } }))), { x: .5, y: 1.2, w: 8.7, border: { type: 'solid', color: 'B9C8D0', pt: .45 }, fontSize: 9, margin: .05, valign: 'ctr' });
+      slide.addText('Source', { x: .5, y: 7, w: 5, h: .3 });
+      // The old fixed slide-number shape ID also collided on slides with KPI boxes.
+      if (index === 3) {
+        for (let object = 0; object < 21; object++) {
+          slide.addText(String(object), { x: .5 + object * .35, y: 4, w: .3, h: .3 });
+        }
+        slide.addChart(pptx.ChartType.bar, [
+          { name: 'SP2D', labels: ['Direktorat'], values: [.5] },
+          { name: 'Akrual berjalan', labels: ['Direktorat'], values: [0] }
+        ], { x: .5, y: 4.5, w: 8.7, h: 2, barDir: 'bar', barGrouping: 'stacked' });
+      }
+    }
   }
   const data = await pptx.write({ outputType: 'arraybuffer' });
   const buffer = Buffer.from(data);
   const result = await validatePptxPackage(buffer, zipSandbox.JSZip);
+  const packageZip = await zipSandbox.JSZip.loadAsync(buffer);
+  const chartWorkbook = await packageZip.file('ppt/embeddings/Microsoft_Excel_Worksheet1.xlsx').async('uint8array');
+  const worksheetZip = await zipSandbox.JSZip.loadAsync(chartWorkbook);
+  const chartData = await worksheetZip.file('xl/worksheets/sheet1.xml').async('text');
+  if (!/<c r="C2"><v>0<\/v><\/c>/.test(chartData)) throw new Error('Chart workbook is missing the zero accrual value');
   const output = process.argv[2] || path.join(os.tmpdir(), 'pptx-package-validation-sample.pptx');
   fs.writeFileSync(output, buffer);
   console.log(`PPTX package valid: ${result.partCount} parts; ${result.centeredCells} centered table cells`);
