@@ -408,38 +408,56 @@ const reportPeriodLabel = () => yearlyView ? `Tahunan ${yearlyView.year} s.d. ${
 const reportScopeName = scope => scope === 'all' ? 'Deputi HIS' : (directorateCatalog[scope] || scope);
 const reportIsTravelAccount = code => /^524\d{3}$/.test(code);
 const reportAccountCode = row => String(row.accountCode || '').trim();
-function reportSelectedAccount() { return document.querySelector('#reportAccountSelect')?.value || 'all'; }
 function reportEscapeHtml(value) { return String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]); }
-function reportAccountFilterName(value = reportSelectedAccount()) {
-  if (value === 'all') return 'Semua Akun';
-  if (value === 'travel') {
-    const codes = [...new Set((activeSnapshot?.pairedRows || []).map(reportAccountCode).filter(reportIsTravelAccount))].sort();
-    return `Perjalanan Dinas (${codes.join(', ') || 'akun 524xxx'})`;
-  }
-  const row = (activeSnapshot?.pairedRows || []).find(item => reportAccountCode(item) === value);
-  return row ? `${value} — ${row.accountName || 'Tanpa uraian akun'}` : value;
+let reportAccountSelection = new Set();
+let reportAccountChoices = [];
+function reportAccountKey(row) { return `${row.directorateCode || ''}::${reportAccountCode(row)}`; }
+function reportSelectedAccountEntries() { return reportAccountChoices.filter(choice => reportAccountSelection.has(choice.key)); }
+function reportAccountFilterName() {
+  const entries = reportSelectedAccountEntries();
+  if (!entries.length) return 'Semua Akun';
+  return entries.map(choice => `${choice.code} · ${choice.directorateName}`).join(', ');
 }
 function syncReportAccountFilter() {
-  const select = document.querySelector('#reportAccountSelect');
-  if (!select) return;
-  const previous = select.value || 'all';
-  const accounts = new Map();
+  const container = document.querySelector('#reportAccountOptions');
+  if (!container) return;
+  const choices = new Map();
   (activeSnapshot?.pairedRows || []).forEach(row => {
     const code = reportAccountCode(row);
-    if (code && !accounts.has(code)) accounts.set(code, row.accountName || 'Tanpa uraian akun');
+    const directorateCode = String(row.directorateCode || '').trim();
+    if (!code || !directorateCode) return;
+    const key = reportAccountKey(row);
+    if (!choices.has(key)) choices.set(key, {
+      key,
+      code,
+      name: row.accountName || 'Tanpa uraian akun',
+      directorateCode,
+      directorateName: row.directorateName || directorateCatalog[directorateCode] || directorateCode
+    });
   });
-  const travelCodes = [...accounts.keys()].filter(reportIsTravelAccount);
-  select.replaceChildren(new Option('Semua Akun', 'all'));
-  if (travelCodes.length) select.add(new Option(`Perjalanan Dinas (${travelCodes.length} akun)`, 'travel'));
-  [...accounts].sort(([a], [b]) => a.localeCompare(b)).forEach(([code, name]) => select.add(new Option(`${code} — ${name}`, code)));
-  select.value = [...select.options].some(option => option.value === previous) ? previous : 'all';
+  reportAccountChoices = [...choices.values()].sort((a, b) => a.code.localeCompare(b.code) || a.directorateName.localeCompare(b.directorateName));
+  const available = new Set(reportAccountChoices.map(choice => choice.key));
+  reportAccountSelection = new Set([...reportAccountSelection].filter(key => available.has(key)));
+  container.innerHTML = reportAccountChoices.map(choice => `<label class="report-account-option" data-report-account-search="${reportEscapeHtml(`${choice.code} ${choice.name} ${choice.directorateName}`.toLowerCase())}"><input type="checkbox" data-report-account-key="${reportEscapeHtml(choice.key)}" ${reportAccountSelection.has(choice.key) ? 'checked' : ''} /><span>${reportEscapeHtml(choice.code)} · ${reportEscapeHtml(choice.directorateName)}<br><small>${reportEscapeHtml(choice.name)}</small></span></label>`).join('') || '<small>Belum ada rincian akun.</small>';
+  renderReportAccountSummary();
+}
+function renderReportAccountSummary() {
+  const summary = document.querySelector('#reportAccountSummary');
+  if (!summary) return;
+  const entries = reportSelectedAccountEntries();
+  summary.textContent = entries.length ? `${entries.length} akun dipilih` : 'Semua Akun';
+}
+function filterReportAccountOptions(query = '') {
+  const term = query.trim().toLowerCase();
+  document.querySelectorAll('#reportAccountOptions .report-account-option').forEach(option => {
+    option.hidden = Boolean(term) && !option.dataset.reportAccountSearch.includes(term);
+  });
 }
 function reportRows(scope = document.querySelector('#reportScopeSelect')?.value || 'all') {
-  const selectedAccount = reportSelectedAccount();
   return (activeSnapshot?.pairedRows || []).filter(row => {
     const inScope = scope === 'all' || row.directorateCode === scope;
     const code = reportAccountCode(row);
-    const inAccount = selectedAccount === 'all' || (selectedAccount === 'travel' ? reportIsTravelAccount(code) : code === selectedAccount);
+    const inAccount = !reportAccountSelection.size || reportAccountSelection.has(reportAccountKey(row));
     return inScope && inAccount;
   });
 }
@@ -487,16 +505,9 @@ function renderReportPreview() {
   if (!hasData) { node.innerHTML = '<p class="report-empty">Belum ada data SP2D yang tersedia untuk laporan.</p>'; generate.disabled = true; return; }
   const scope = document.querySelector('#reportScopeSelect').value, rows = reportRows(scope), totals = reportTotals(rows), source = reportSource(); generate.disabled = !rows.length;
   const extra = Number(document.querySelector('#reportIncludeAccounts').checked) + Number(document.querySelector('#reportIncludeAccountRemaining').checked) + Number(document.querySelector('#reportIncludeVisual').checked);
-  node.innerHTML = `<dl><div><dt>Periode</dt><dd>${reportEscapeHtml(reportPeriodLabel())}</dd></div><div><dt>Ruang lingkup</dt><dd>${reportEscapeHtml(reportScopeName(scope))}</dd></div><div><dt>Filter akun</dt><dd>${reportEscapeHtml(reportAccountFilterName())}</dd></div><div><dt>Data terpilih</dt><dd>${rows.length.toLocaleString('id-ID')} baris</dd></div><div><dt>Isi</dt><dd>${4 + extra} slide${extra ? ' atau lebih bila tabel berlanjut' : ''}</dd></div><div><dt>SP2D source</dt><dd>${reportEscapeHtml(source.sp2d)}</dd></div><div><dt>Akrual source</dt><dd>${reportEscapeHtml(source.accrual)}</dd></div><div><dt>Total SP2D</dt><dd>${reportCurrency(totals.sp2d)}</dd></div></dl>`;
+  node.innerHTML = `<dl><div><dt>Periode</dt><dd>${reportEscapeHtml(reportPeriodLabel())}</dd></div><div><dt>Ruang lingkup</dt><dd>${reportEscapeHtml(reportScopeName(scope))}</dd></div><div><dt>Filter akun</dt><dd>${reportEscapeHtml(reportAccountFilterName())}</dd></div><div><dt>Data terpilih</dt><dd>${rows.length.toLocaleString('id-ID')} baris</dd></div><div><dt>Isi</dt><dd>Minimal ${4 + extra} slide</dd></div><div><dt>SP2D source</dt><dd>${reportEscapeHtml(source.sp2d)}</dd></div><div><dt>Akrual source</dt><dd>${reportEscapeHtml(source.accrual)}</dd></div><div><dt>Total SP2D</dt><dd>${reportCurrency(totals.sp2d)}</dd></div></dl>`;
 }
-function reportTableRows(groups, scope, includeNo = true) { return groups.map((group, index) => { const total = group.totals; return [includeNo ? String(index + 1) : '', scope === 'all' ? `${group.code || ''} ${group.label}` : `${group.code || ''} ${group.label}`, reportCurrency(total.pagu), reportCurrency(total.sp2d), reportPercent(total.sp2d, total.pagu), reportCurrency(total.accrual), reportCurrency(total.potential), reportPercent(total.potential, total.pagu), reportCurrency(total.remaining), reportPercent(total.remaining, total.pagu)]; }); }
 function reportAccountGroups(scope) { const groups = new Map(); reportRows(scope).forEach(row => { const values = module2Metrics(row); if (!values.pagu && !values.sp2d && !values.remaining) return; const code = row.accountCode || 'Tanpa Akun', name = row.accountName || 'Tanpa uraian akun', key = `${code}::${name}`; if (!groups.has(key)) groups.set(key, { code, name, totals: module2EmptyTotals() }); module2AddTotals(groups.get(key).totals, values); }); return [...groups.values()].sort((a, b) => b.totals.remaining - a.totals.remaining || a.code.localeCompare(b.code)); }
-function reportAddAccountRemainingSlides(pptx, scope, sources) { const scopes = scope === 'all' ? ['all', 'ED.7059', 'ED.7060', 'ED.7904', 'ED.6784', 'ED.7905'] : [scope]; const headers = ['NO', 'AKUN', 'URAIAN', 'PAGU', 'SP2D', '% SP2D', 'SISA', '% SISA']; const widths = [.34, .72, 3.22, 1.45, 1.45, .72, 1.45, .72]; scopes.forEach(accountScope => { const accounts = reportAccountGroups(accountScope), totals = reportTotals(reportRows(accountScope)); if (!accounts.length) return; const label = accountScope === 'all' ? 'Deputi HIS' : `${accountScope} — ${reportScopeName(accountScope)}`; const chunks = []; for (let index = 0; index < accounts.length; index += 13) chunks.push(accounts.slice(index, index + 13)); chunks.forEach((chunk, pageIndex) => { const slide = pptx.addSlide(); const suffix = pageIndex ? ` (Lanjutan ${pageIndex + 1})` : ''; reportHeader(pptx, slide, `Sisa Anggaran per Akun — ${label}${suffix}`, `${reportAccountFilterName()} · Periode s.d. ${reportPeriodLabel()}`); const rows = chunk.map((account, index) => [String(pageIndex * 13 + index + 1), account.code, account.name, reportCurrency(account.totals.pagu), reportCurrency(account.totals.sp2d), reportPercent(account.totals.sp2d, account.totals.pagu), reportCurrency(account.totals.remaining), reportPercent(account.totals.remaining, account.totals.pagu)]); if (pageIndex === chunks.length - 1) rows.push(['', `TOTAL ${accountScope === 'all' ? 'DEPUTI HIS' : accountScope}`, '', reportCurrency(totals.pagu), reportCurrency(totals.sp2d), reportPercent(totals.sp2d, totals.pagu), reportCurrency(totals.remaining), reportPercent(totals.remaining, totals.pagu)]); reportAddTable(slide, rows, headers, widths, 1.22, sources); }); }); }
-function reportFooter(slide, sources) { slide.addText(`Sumber: Data SAKTI  |  SP2D: ${sources.sp2d}  |  Akrual: ${sources.accrual}  |  Generated: ${new Date().toLocaleString('id-ID')}`, { x: .42, y: 7.12, w: 12.45, h: .16, fontFace: 'Aptos', fontSize: 6.5, color: '6A7B86', margin: 0 }); }
-let reportPptRuntime = null;
-function getPptShape(pptx, name) { const map = { rect: pptx?.ShapeType?.rect || pptx?.shapes?.RECTANGLE || 'rect', line: pptx?.ShapeType?.line || pptx?.shapes?.LINE || 'line', ellipse: pptx?.ShapeType?.ellipse || pptx?.shapes?.OVAL || 'ellipse' }; const shape = map[name]; if (!shape) throw new Error(`PowerPoint shape API unavailable: ${name}`); return shape; }
-function reportHeader(pptx, slide, title, subtitle) { if (pptx?.addText) { subtitle = title; title = slide; slide = pptx; pptx = reportPptRuntime; } slide.background = { color: 'F7FAFB' }; slide.addShape(getPptShape(pptx, 'rect'), { x: 0, y: 0, w: 13.333, h: .25, fill: { color: '0B3654' }, line: { color: '0B3654' } }); slide.addText(title, { x: .48, y: .42, w: 12.25, h: .38, fontFace: 'Aptos Display', fontSize: 22, bold: true, color: '0B3654', margin: 0 }); slide.addText(subtitle, { x: .5, y: .84, w: 12.1, h: .22, fontFace: 'Aptos', fontSize: 9, color: '617784', margin: 0 }); }
-function reportAddTable(slide, rows, headers, widths, y, sources) { const cells = [headers, ...rows].map((row, rowIndex) => row.map((text, columnIndex) => ({ text: String(text), options: { fill: { color: rowIndex === 0 ? '0B3654' : (rowIndex === rows.length ? 'EAF1F3' : (rowIndex % 2 === 0 ? 'F2F6F7' : 'FFFFFF')) }, color: rowIndex === 0 ? 'FFFFFF' : '1D3443', bold: rowIndex === 0 || rowIndex === rows.length, align: columnIndex === 0 ? 'center' : (columnIndex === 1 ? 'left' : 'right'), valign: 'ctr', fontSize: rowIndex === 0 ? 6.8 : 7.3, margin: .045 } }))); slide.addTable(cells, { x: .42, y, w: 12.48, colW: widths, border: { type: 'solid', color: 'B9C8D0', pt: .45 }, fontFace: 'Aptos', fontSize: 7.3, margin: .045, autoFit: false, valign: 'ctr', rowH: .27, autoPage: false, breakLine: false, paraSpaceAfterPt: 0 }); reportFooter(slide, sources); }
 let reportPptBlob = null;
 let reportPptUrl = null;
 let reportPptFilename = '';
@@ -511,28 +522,94 @@ async function validateGeneratedPptx(blob) { if (!window.JSZip) throw new Error(
   const validAnchors = new Set(['t','ctr','b','just','dist']); for (const slidePart of [...parts].filter(part => /^ppt\/slides\/slide\d+\.xml$/i.test(part))) { const xml = await zip.file(slidePart).async('text'); if (/\banchor="mid"/i.test(xml)) failures.push(`Anchor table invalid pada ${slidePart}`); for (const tag of xml.match(/<a:tcPr\b[^>]*>/gi) || []) { const anchor = pptxAttribute(tag, 'anchor'); if (anchor && !validAnchors.has(anchor)) failures.push(`Anchor table tidak valid (${anchor}) pada ${slidePart}`); } const ids = [...xml.matchAll(/<p:cNvPr\b[^>]*\bid="(\d+)"/gi)].map(match => match[1]); if (new Set(ids).size !== ids.length) failures.push(`ID bentuk duplikat pada ${slidePart}`); } if (failures.length) throw new Error(`Validasi paket PowerPoint gagal: ${failures.slice(0, 3).join('; ')}${failures.length > 3 ? ` (+${failures.length - 3} lainnya)` : ''}`); console.log('[PPT] package validated', { parts: parts.size }); return { parts: parts.size };
 }
 async function createReportBlob(pptx, filename) { console.log('[PPT] slides created'); const blob = await pptx.write({ outputType: 'blob' }); if (!(blob instanceof Blob) || !blob.size) throw new Error('Blob PowerPoint tidak valid.'); console.log('[PPT] blob created'); await validateGeneratedPptx(blob); if (reportPptUrl) URL.revokeObjectURL(reportPptUrl); reportPptBlob = blob; reportPptFilename = filename; reportPptUrl = URL.createObjectURL(blob); console.log('[PPT] download ready'); showReportResult(filename); }
-function reportFilename(scope) { const period = activeSnapshot?.period, scopeFile = scope === 'all' ? 'Deputi_HIS' : scope.replace('.', ''); const selectedAccount = reportSelectedAccount(), accountFile = selectedAccount === 'all' ? '' : `_${selectedAccount === 'travel' ? 'Perjalanan_Dinas' : selectedAccount}`; const month = yearlyView ? 'Tahunan' : (period?.label?.split(' ')[0] || 'Tahunan'); return `Laporan_Keuangan_${scopeFile}${accountFile}_${period?.year || yearlyView?.year || new Date().getFullYear()}_${month}.pptx`; }
+function reportFilename(scope) { const period = activeSnapshot?.period, scopeFile = scope === 'all' ? 'Deputi_HIS' : scope.replace('.', ''); const entries = reportSelectedAccountEntries(); const allTravel = entries.length && entries.every(entry => reportIsTravelAccount(entry.code)); const accountFile = entries.length ? `_${allTravel ? 'Perjalanan_Dinas' : `Akun_${entries.length}_pilihan`}` : ''; const month = yearlyView ? 'Tahunan' : (period?.label?.split(' ')[0] || 'Tahunan'); return `Laporan_Keuangan_${scopeFile}${accountFile}_${period?.year || yearlyView?.year || new Date().getFullYear()}_${month}.pptx`; }
 async function generateSimpleTestPowerPoint() { const library = window.PptxGenJS || window.pptxgen; if (!library) { setReportStatus('Library PowerPoint belum termuat.', 'error'); return; } try { console.log('[PPT] start generation'); setReportStatus('Menyiapkan PowerPoint...'); const pptx = new library(); pptx.layout = 'LAYOUT_WIDE'; setReportStatus('Membuat slide...'); const slide = pptx.addSlide(); slide.background = { color: '0B3654' }; slide.addText('Test PowerPoint', { x: .7, y: 2.4, w: 7, h: .6, fontFace: 'Aptos Display', fontSize: 32, bold: true, color: 'FFFFFF', margin: 0 }); slide.addText('Generator berjalan', { x: .72, y: 3.18, w: 5, h: .3, fontFace: 'Aptos', fontSize: 16, color: 'B9E3D0', margin: 0 }); await createReportBlob(pptx, 'Test_PowerPoint_Dashboard_Keuangan_HIS.pptx'); setReportStatus('PowerPoint berhasil dibuat.', 'success'); } catch (error) { console.error('[PPT] generation failed', error); setReportStatus(`Gagal membuat PowerPoint: ${error.message || error}`, 'error'); document.querySelector('#reportResult').hidden = true; } }
-async function generatePowerPointReport() {
-  const status = document.querySelector('#reportStatus'); const scope = document.querySelector('#reportScopeSelect').value;
-  const library = window.PptxGenJS || window.pptxgen;
-  if (!library) { setReportStatus('Library PowerPoint belum termuat.', 'error'); return; }
-  if (!reportRows(scope).length) { setReportStatus('Tidak ada baris untuk kombinasi ruang lingkup dan akun ini.', 'error'); return; }
-  try {
-  console.log('[PPT] start generation'); setReportStatus('Menyiapkan PowerPoint...');
-  const groups = reportGroups(scope), totals = reportTotals(reportRows(scope)), sources = reportSource(), period = activeSnapshot.period;
-  console.log('[PPT] data prepared'); setReportStatus('Membuat slide...');
-  status.textContent = 'Menyiapkan data…'; await new Promise(resolve => setTimeout(resolve, 80));
-  const pptx = new library(); reportPptRuntime = pptx; console.log('[PPT] runtime', { constructor: typeof library, shapeType: pptx.ShapeType, shapes: pptx.shapes }); pptx.layout = 'LAYOUT_WIDE'; pptx.author = 'Dashboard Keuangan Deputi HIS'; pptx.subject = 'Laporan realisasi anggaran'; pptx.title = `Laporan Keuangan ${reportScopeName(scope)} — ${reportAccountFilterName()}`; pptx.company = 'Kementerian Investasi dan Hilirisasi / BKPM'; pptx.lang = 'id-ID';
-  console.log('[PPT] creating cover'); const cover = pptx.addSlide(); cover.background = { color: '0B3654' }; cover.addText('LAPORAN PROGRESS PELAKSANAAN KEGIATAN\nDAN PENYERAPAN ANGGARAN', { x: .7, y: 1.3, w: 8.3, h: 1.42, fontFace: 'Aptos Display', fontSize: 27, bold: true, color: 'FFFFFF', breakLine: false, margin: 0 }); cover.addText(`s.d. ${reportPeriodLabel()}`, { x: .72, y: 3.02, w: 6, h: .32, fontFace: 'Aptos', fontSize: 15, color: 'B9E3D0', margin: 0 }); cover.addText('PPK SATKER DEPUTI BIDANG\nHILIRISASI INVESTASI STRATEGIS', { x: .72, y: 5.95, w: 5.5, h: .5, fontFace: 'Aptos', fontSize: 12, bold: true, color: 'FFFFFF', margin: 0 }); cover.addText(`Dibuat ${new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })}`, { x: .72, y: 6.65, w: 5, h: .2, fontFace: 'Aptos', fontSize: 8, color: 'C9DAE2', margin: 0 }); console.log('[PPT] cover complete');
-  status.textContent = 'Membuat tabel realisasi…'; const headers = scope === 'all' ? ['NO', 'ESELON II', 'PAGU', 'SP2D', '% SP2D', 'AKRUAL\nBERJALAN', 'POTENSI\nREALISASI', '% POTENSI', 'SISA\nANGGARAN', '% SISA'] : ['NO', 'RO / KOMODITAS', 'PAGU', 'SP2D', '% SP2D', 'AKRUAL', 'POTENSI', '% POTENSI', 'SISA', '% SISA']; const widths = [ .32, 2.35, 1.27, 1.27, .62, 1.15, 1.28, .66, 1.28, .62 ]; const dataRows = reportTableRows(groups, scope); const subtotal = ['', 'SUB TOTAL', reportCurrency(totals.pagu), reportCurrency(totals.sp2d), reportPercent(totals.sp2d, totals.pagu), reportCurrency(totals.accrual), reportCurrency(totals.potential), reportPercent(totals.potential, totals.pagu), reportCurrency(totals.remaining), reportPercent(totals.remaining, totals.pagu)]; const chunks = []; for (let i = 0; i < dataRows.length; i += 13) chunks.push(dataRows.slice(i, i + 13)); chunks.forEach((chunk, index) => { const slide = pptx.addSlide(); reportHeader(pptx, slide, index ? 'Realisasi Anggaran dan Potensi Realisasi — Lanjutan' : 'Realisasi Anggaran dan Potensi Realisasi', `${reportAccountFilterName()} · Periode s.d. ${reportPeriodLabel()} · ${reportScopeName(scope)}`); reportAddTable(slide, [...chunk, ...(index === chunks.length - 1 ? [subtotal] : [])], headers, widths, 1.22, sources); });
-  status.textContent = 'Membuat tabel sisa anggaran…'; const remainingGroups = [...groups].sort((a, b) => b.totals.remaining - a.totals.remaining); const remainingRows = reportTableRows(remainingGroups, scope); const remainingHeaders = [headers[0], headers[1], 'PAGU', 'SP2D', '% SP2D', 'AKRUAL', 'POTENSI', '% POTENSI', 'SISA', '% SISA']; const rChunks = []; for (let i = 0; i < remainingRows.length; i += 13) rChunks.push(remainingRows.slice(i, i + 13)); rChunks.forEach((chunk, index) => { const slide = pptx.addSlide(); reportHeader(pptx, slide, index ? 'Rincian Sisa Anggaran — Lanjutan' : 'Rincian Sisa Anggaran', `${reportScopeName(scope)} · urut sisa anggaran terbesar`); reportAddTable(slide, [...chunk, ...(index === rChunks.length - 1 ? [subtotal] : [])], remainingHeaders, widths, 1.22, sources); });
-  if (document.querySelector('#reportIncludeAccountRemaining').checked) { console.log('[PPT] creating account remaining tables'); reportAddAccountRemainingSlides(pptx, scope, sources); console.log('[PPT] account remaining tables complete'); }
-  if (document.querySelector('#reportIncludeAccounts').checked) { status.textContent = 'Menyiapkan rincian akun…'; const accounts = reportRows(scope).map(row => ({ row, total: module2Metrics(row) })).sort((a, b) => b.total.remaining - a.total.remaining); for (let i = 0; i < accounts.length; i += 15) { const slide = pptx.addSlide(); reportHeader(pptx, slide, i ? 'Rincian Akun — Lanjutan' : 'Rincian Akun dengan Sisa Anggaran Terbesar', `${reportScopeName(scope)} · ${reportAccountFilterName()}`); const rows = accounts.slice(i, i + 15).map(item => [item.row.accountCode, item.row.accountName, item.row.directorateName || directorateCatalog[item.row.directorateCode], item.row.roName || item.row.commodity || '-', reportCurrency(item.total.pagu), reportCurrency(item.total.sp2d), reportCurrency(item.total.remaining)]); reportAddTable(slide, rows, ['AKUN', 'URAIAN', 'DIREKTORAT', 'RO / KOMODITAS', 'PAGU', 'SP2D', 'SISA'], [ .7, 2.55, 2.15, 2.05, 1.35, 1.35, 1.35 ], 1.22, sources); } }
-  if (document.querySelector('#reportIncludeVisual').checked) { const slide = pptx.addSlide(); reportHeader(pptx, slide, 'Ringkasan Visual', `${reportScopeName(scope)} · ${reportAccountFilterName()} · ${reportPeriodLabel()}`); const pct = totals.pagu ? totals.sp2d / totals.pagu * 100 : 0; slide.addText(fmtPct(pct), { x: .65, y: 1.55, w: 2.5, h: .6, fontFace: 'Aptos Display', fontSize: 32, bold: true, color: '0B3654', margin: 0 }); slide.addText('Serapan SP2D', { x: .67, y: 2.15, w: 2.5, h: .25, fontFace: 'Aptos', fontSize: 12, color: '617784', margin: 0 }); slide.addShape(getPptShape(pptx, 'rect'), { x: .7, y: 2.7, w: 10.8, h: .34, fill: { color: 'E3ECEF' }, line: { color: 'E3ECEF' } }); slide.addShape(getPptShape(pptx, 'rect'), { x: .7, y: 2.7, w: 10.8 * Math.min(pct, 100) / 100, h: .34, fill: { color: '0B3654' }, line: { color: '0B3654' } }); slide.addText(`${reportCurrency(totals.sp2d)} dari ${reportCurrency(totals.pagu)}`, { x: .7, y: 3.25, w: 8, h: .25, fontFace: 'Aptos', fontSize: 14, color: '1D3443', margin: 0 }); reportFooter(slide, sources); }
-  const closing = pptx.addSlide(); closing.background = { color: '0B3654' }; closing.addShape(getPptShape(pptx, 'rect'), { x: 0, y: 5.85, w: 13.333, h: 1.65, fill: { color: '17795C' }, line: { color: '17795C' } }); closing.addText('Terima Kasih', { x: .7, y: 2.58, w: 6.6, h: .7, fontFace: 'Aptos Display', fontSize: 34, bold: true, color: 'FFFFFF', margin: 0 }); closing.addText('Kementerian Investasi dan Hilirisasi/BKPM', { x: .72, y: 3.4, w: 7.5, h: .28, fontFace: 'Aptos', fontSize: 14, color: 'B9E3D0', margin: 0 });
-  await createReportBlob(pptx, reportFilename(scope)); setReportStatus('PowerPoint berhasil dibuat.', 'success');
-  } catch (error) { console.error('[PPT] generation failed', error); setReportStatus(`Gagal membuat PowerPoint: ${error.message || error}`, 'error'); document.querySelector('#reportResult').hidden = true; }
+function changeReportPeriod(changePeriod, value) {
+  const scope = document.querySelector('#reportScopeSelect');
+  const selectedScope = scope.value;
+  changePeriod(value);
+  if ([...scope.options].some(option => option.value === selectedScope)) scope.value = selectedScope;
+  setTimeout(renderReportPreview, 0);
 }
+
+function reportPresentationData(scope) {
+  const rows = reportRows(scope);
+  const totals = reportTotals(rows);
+  const sources = reportSource();
+  const accountFilter = reportAccountFilterName();
+  const selectionCount = reportSelectedAccountEntries().length;
+  const scopeName = reportScopeName(scope);
+  const period = yearlyView ? reportPeriodLabel() : `Periode s.d. ${reportPeriodLabel()}`;
+  const accountSections = [];
+  if (document.querySelector('#reportIncludeAccountRemaining').checked) {
+    const scopes = scope === 'all' ? ['all', 'ED.7059', 'ED.7060', 'ED.7904', 'ED.6784', 'ED.7905'] : [scope];
+    for (const accountScope of scopes) {
+      const accounts = reportAccountGroups(accountScope);
+      if (!accounts.length) continue;
+      const label = accountScope === 'all' ? 'Deputi HIS' : `${accountScope} — ${reportScopeName(accountScope)}`;
+      accountSections.push({
+        accounts, label, totals: reportTotals(reportRows(accountScope)),
+        totalLabel: `TOTAL ${accountScope === 'all' ? 'DEPUTI HIS' : accountScope}`
+      });
+    }
+  }
+  const accounts = document.querySelector('#reportIncludeAccounts').checked
+    ? rows.map(row => ({
+      row, totals: reportTotals([row]),
+      path: [
+        [row.directorateCode, row.directorateName], [row.roCode, row.roName || row.commodity],
+        [row.componentCode, row.componentName], [row.subcomponentCode, row.subcomponentName],
+        [row.accountCode, row.accountName]
+      ].map(level => level.filter(Boolean).join(' ')).filter(Boolean).join(' / ')
+    })).sort((a, b) => b.totals.remaining - a.totals.remaining)
+    : [];
+
+  return {
+    allDirectorates: scope === 'all', scopeName, period, sources, accountFilter, accounts, accountSections,
+    filterLabel: selectionCount > 1 ? `${selectionCount} akun dipilih` : accountFilter,
+    createdAt: new Date(), directorateNames: directorateCatalog, totals, groups: reportGroups(scope),
+    showSummary: document.querySelector('#reportIncludeVisual').checked,
+    // The summary uses the requested definition. Existing report tables retain their source potential.
+    summary: window.getFinancialMetrics({ pagu: totals.pagu, sp2d: totals.sp2d, accrual: totals.accrual }),
+    potentialMismatch: Math.abs(totals.potential - (totals.sp2d + totals.accrual)) > .5
+  };
+}
+async function generatePowerPointReport() {
+  const scope = document.querySelector('#reportScopeSelect').value;
+  const library = window.PptxGenJS || window.pptxgen;
+  if (!library || !window.addBkpmPowerPointSlides) {
+    setReportStatus('Library PowerPoint belum termuat.', 'error');
+    return;
+  }
+  if (!reportRows(scope).length) {
+    setReportStatus('Tidak ada baris untuk kombinasi ruang lingkup dan akun ini.', 'error');
+    return;
+  }
+
+  try {
+    setReportStatus('Menyiapkan data…');
+    const model = reportPresentationData(scope);
+    const filename = reportFilename(scope);
+    await new Promise(resolve => setTimeout(resolve, 80));
+
+    setReportStatus('Membuat slide…');
+    const pptx = new library();
+    pptx.layout = 'LAYOUT_WIDE';
+    pptx.author = 'Dashboard Keuangan Deputi HIS';
+    pptx.subject = 'Laporan realisasi anggaran';
+    pptx.title = `Laporan Keuangan ${model.scopeName}`;
+    pptx.company = 'Kementerian Investasi dan Hilirisasi / BKPM';
+    pptx.lang = 'id-ID';
+
+    window.addBkpmPowerPointSlides(pptx, model);
+    await createReportBlob(pptx, filename);
+    setReportStatus('PowerPoint berhasil dibuat.', 'success');
+  } catch (error) {
+    console.error('[PPT] generation failed', error);
+    setReportStatus(`Gagal membuat PowerPoint: ${error.message || error}`, 'error');
+    document.querySelector('#reportResult').hidden = true;
+  }
+}
+
 function showModule(module) { const detail = module === 'detail', report = module === 'report'; document.body.classList.toggle('detail-mode', detail); document.body.classList.toggle('report-mode', report); document.querySelector('#detailView').hidden = !detail; document.querySelector('#reportView').hidden = !report; document.querySelector('#dashboardNav').classList.toggle('active', !detail && !report); document.querySelector('#detailNav').classList.toggle('active', detail); document.querySelector('#reportNav').classList.toggle('active', report); if (detail) { syncModule2Filters(); if (!module2DefaultExpansionApplied) { module2BuildTree().children.forEach(node => module2Expanded.add(node.id)); module2DefaultExpansionApplied = true; } renderModule2(); } if (report) { syncReportFilters(); renderReportPreview(); } }
-setTimeout(() => { const ppt = document.querySelector('#pptButton'), replacement = ppt.cloneNode(true); ppt.replaceWith(replacement); replacement.addEventListener('click', () => { location.hash = 'report'; showModule('report'); }); document.querySelector('#reportNav').addEventListener('click', () => showModule('report')); ['reportIncludeAccounts','reportIncludeAccountRemaining','reportIncludeVisual'].forEach(id => document.querySelector(`#${id}`).addEventListener('change', renderReportPreview)); ['reportScopeSelect','reportAccountSelect'].forEach(id => document.querySelector(`#${id}`).addEventListener('change', renderReportPreview)); document.querySelector('#reportYearSelect').addEventListener('change', event => { module2SelectYear(event.target.value); setTimeout(() => { syncReportFilters(); renderReportPreview(); }, 0); }); document.querySelector('#reportPeriodSelect').addEventListener('change', event => { selectDashboardPeriod(event.target.value); setTimeout(() => { syncReportFilters(); renderReportPreview(); }, 0); }); document.querySelector('#reportGenerateButton').addEventListener('click', generatePowerPointReport); document.querySelector('#reportTestButton').addEventListener('click', generateSimpleTestPowerPoint); if (location.hash === '#report') showModule('report'); }, 0);
+setTimeout(() => { const ppt = document.querySelector('#pptButton'), replacement = ppt.cloneNode(true); ppt.replaceWith(replacement); replacement.addEventListener('click', () => { location.hash = 'report'; showModule('report'); }); document.querySelector('#reportNav').addEventListener('click', () => showModule('report')); ['reportIncludeAccounts','reportIncludeAccountRemaining','reportIncludeVisual'].forEach(id => document.querySelector(`#${id}`).addEventListener('change', renderReportPreview)); document.querySelector('#reportScopeSelect').addEventListener('change', renderReportPreview); document.querySelector('#reportAccountOptions').addEventListener('change', event => { const input = event.target.closest('input[data-report-account-key]'); if (!input) return; const key = input.dataset.reportAccountKey; if (input.checked) reportAccountSelection.add(key); else reportAccountSelection.delete(key); renderReportAccountSummary(); renderReportPreview(); }); document.querySelector('#reportAccountSearch').addEventListener('input', event => filterReportAccountOptions(event.target.value)); document.querySelector('#reportAccountPicker').addEventListener('click', event => { const action = event.target.closest('button[data-report-account-all],button[data-report-account-travel]'); if (!action) return; event.preventDefault(); if (action.hasAttribute('data-report-account-all')) reportAccountSelection.clear(); else reportAccountSelection = new Set(reportAccountChoices.filter(choice => reportIsTravelAccount(choice.code)).map(choice => choice.key)); syncReportAccountFilter(); renderReportPreview(); }); document.querySelector('#reportYearSelect').addEventListener('change', event => changeReportPeriod(module2SelectYear, event.target.value)); document.querySelector('#reportPeriodSelect').addEventListener('change', event => changeReportPeriod(selectDashboardPeriod, event.target.value)); document.querySelector('#reportGenerateButton').addEventListener('click', generatePowerPointReport); document.querySelector('#reportTestButton').addEventListener('click', generateSimpleTestPowerPoint); if (location.hash === '#report') showModule('report'); }, 0);
